@@ -67,7 +67,7 @@ function serve(lang, st) {
       st.probed.push(route.request().postDataJSON().source);
       await st.probeGate;
       if (st.tooBig) return json({ error: "mattpocock/skills is too big to download" }, 400);
-      return json({ source: "mattpocock/skills", kind: "github", candidates: structuredClone(candidates) });
+      return json({ source: "mattpocock/skills", kind: "github", candidates: structuredClone(st.candidates || candidates) });
     }
     if (url.pathname === "/api/library/skills/install" || url.pathname === "/api/library/market/skill") {
       st.installs.push([url.pathname.replace("/api/library/", ""), route.request().postDataJSON()]);
@@ -102,6 +102,47 @@ async function open(engine, lang, t, st, width = 420) {
 const gate = () => { let go; const p = new Promise((ok) => { go = ok; }); return [p, go]; };
 
 for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
+  test(`${engine}: picking skills keeps the reader's place in a long repository`, async (t) => {
+    const extra = Array.from({ length: 24 }, (_, i) => ({ name: `guide-${i}`, path: `skills/guide-${i}` }));
+    const st = { about: [], probed: [], installs: [], candidates: [...candidates, ...extra] };
+    const { page } = await open(engine, "en", t, st);
+    await page.locator('#view-library .mk-card[data-id="repo:mattpocock/skills"]').click();
+    const sheet = page.locator("#modal .mk-reposheet");
+    await sheet.locator(".lib-filter").waitFor();
+    const list = sheet.locator(".lib-picks");
+    const tick = list.getByRole("checkbox", { name: /guide-23/ });
+    await tick.focus();
+    const offset = () => list.evaluate((el) => el.scrollTop);
+    const bottom = await offset();
+    assert.ok(bottom > 0, "the last checkbox is down the list");
+
+    await tick.press("Space");
+    assert.equal(await tick.isChecked(), true);
+    assert.equal(await offset(), bottom, "ticking the last skill keeps it in view");
+    assert.equal(await tick.evaluate((el) => el === document.activeElement), true);
+    const install = sheet.locator(".bar .primary");
+    assert.equal(await install.textContent(), "Install 4 skills");
+
+    const toggle = sheet.locator(".mk-repoall");
+    await toggle.click();
+    assert.equal(await toggle.textContent(), "Select none");
+    assert.equal(await offset(), bottom, "selecting every available skill keeps the list in place");
+    assert.equal(await list.locator("input:disabled:checked").count(), 0);
+    assert.equal(await list.locator("input:checked").count(), st.candidates.length - 1);
+    await tick.press("Space");
+    assert.equal(await toggle.textContent(), "Select all");
+    assert.equal(await install.textContent(), `Install ${st.candidates.length - 2} skills`);
+
+    const filter = sheet.locator(".lib-filter");
+    await filter.fill("guide-23");
+    await toggle.click();
+    assert.equal(await tick.isChecked(), true);
+    await toggle.click();
+    await filter.fill("");
+    assert.equal(await list.locator("input:checked").count(), 0, "Select none also clears skills outside the filter");
+    assert.equal(await install.isDisabled(), true);
+  });
+
   for (const lang of ["en", "zh", "zh-TW", "ja", "de"]) {
     const w = words[lang];
     test(`${engine} ${lang}: a repository's skills are one card, opened to pick all or a few`, async (t) => {
